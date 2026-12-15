@@ -67,6 +67,51 @@ test('subscription edit updates only that subscription and leaves creation times
   assert.equal(user.card.subscriptions.vip.createdAt,123);
 });
 
+test('manual expiration preserves the subscription and moves it out of the active list', async () => {
+  const vip = {name:'VIP',description:'Acesso do RPG',days:30,startsAt:123,createdAt:123,useRealSchedule:false};
+  const subscriptions = {vip,other:{name:'Outra'}};
+  const user = {name:'Player',balance:100,card:{subscriptions}};
+  const logs = [];
+  let writes = 0;
+  const {scope,model,field} = setup({ref(path){
+    if (path === 'users/player/card/subscriptions/vip') return {transaction:async change => {
+      assert.equal(change(null),null);
+      const next = change(subscriptions.vip);
+      if (next !== undefined) { subscriptions.vip = next; writes++; }
+      return {committed:next !== undefined,snapshot:{val:()=>subscriptions.vip}};
+    }};
+    assert.equal(path,'users/player');
+    return {once:async()=>({val:()=>user})};
+  }});
+  model.uid = 'player'; model.user = user;
+  scope.pushAdminLog = entry => logs.push(entry);
+  scope.renderAdminSubsList(user);
+  assert.match(field('admin-subs-list').innerHTML,/Marcar como expirada/);
+
+  scope.gsConfirm = async () => false;
+  await scope.adminExpireSubscription('vip');
+  assert.equal(writes,0);
+
+  scope.gsConfirm = async () => true;
+  await scope.adminExpireSubscription('vip');
+  await scope.adminExpireSubscription('vip');
+  const {manuallyExpiredAt,...saved} = subscriptions.vip;
+  assert.ok(manuallyExpiredAt > 0);
+  assert.deepEqual({...saved},vip);
+  assert.equal(writes,1);
+  assert.equal(logs.length,1);
+  assert.equal(logs[0].type,'card_subscription_expire');
+  assert.deepEqual(Array.from(scope.getCardSubscriptions(user),sub=>sub.id),['other']);
+  assert.equal(scope.isSubscriptionActive({...subscriptions.vip,useRealSchedule:true,expiresAt:manuallyExpiredAt+86400000}),false);
+  assert.doesNotMatch(field('admin-subs-list').innerHTML,/VIP/);
+
+  field('ac-sub-filter').value = 'expired';
+  scope.renderAdminSubsList(user);
+  assert.match(field('admin-subs-list').innerHTML,/VIP/);
+  assert.match(field('admin-subs-list').innerHTML,/Encerrada pela mesa/);
+  assert.doesNotMatch(field('admin-subs-list').innerHTML,/Marcar como expirada/);
+});
+
 test('cancelling a reviewed debit never writes player data',async()=>{
   let writes=0;const user={name:'Player',balance:100};const {scope,model,field}=setup({ref(){return {once:async()=>({val:()=>user}),transaction(){writes++}}}});
   model.uid='player';model.user=user;field('admin-card-credit-amount').value='20';field('ac-money-kind').value='debit';scope.gsConfirm=async()=>false;
