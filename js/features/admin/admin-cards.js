@@ -294,13 +294,31 @@ function adminCardsSubscriptionPreview() {
   acEl('ac-sub-date').required=editing&&real;
   if(editing&&real&&!acValue('ac-sub-date'))acEl('ac-sub-date').value=adminCardsLocalDate(Date.now()+30*86400000);
   const days=Number(acValue('admin-sub-days'));
-  acEl('ac-sub-schedule-hint').textContent=real ? editing ? 'O vencimento atual é preservado. Para renovar, escolha uma nova data de expiração acima.' : `Expira automaticamente após ${Number.isInteger(days)&&days>0?days:'…'} dia(s) reais a partir da criação.` : 'Não expira com o relógio real. A mesa remove quando o prazo terminar dentro do RPG.';
+  const sub = adminCards.user?.card?.subscriptions?.[adminCards.subId];
+  acEl('ac-sub-schedule-hint').textContent=sub?.manuallyExpiredAt ? 'Esta assinatura foi encerrada pela mesa.' : real ? editing ? 'O vencimento atual é preservado. Para renovar, escolha uma nova data de expiração acima.' : `Expira automaticamente após ${Number.isInteger(days)&&days>0?days:'…'} dia(s) reais a partir da criação.` : 'O prazo no RPG é informativo. A mesa pode marcar a assinatura como expirada.';
 }
 function renderAdminSubsList(user) {
   const el=acEl('admin-subs-list'); if(!el)return;
   const all=getAllCardSubscriptions(user),filter=acValue('ac-sub-filter') || 'active',now=Date.now();
   const rows=all.filter(s=>filter==='all'||(filter==='active'?isSubscriptionActive(s,now):!isSubscriptionActive(s,now)));
-  el.innerHTML=rows.length?rows.map(s=>{const active=isSubscriptionActive(s,now);return `<div class="ac-sub-row"><div><strong>${escapeHTML(s.name||'Assinatura')}</strong><span class="ac-sub-badge ${active?'active':'expired'}">${active?'Ativa':'Expirada'}</span>${s.description?`<p>${escapeHTML(s.description)}</p>`:''}<small>${escapeHTML(formatSubExpiry(s))}</small><small>${s.useRealSchedule?'Relógio real':'Calendário do RPG · controle da mesa'}</small></div><div class="ac-sub-actions"><button type="button" class="btn btn-ghost btn-sm" data-sub="${escapeHTML(s.id)}" onclick="adminCardsEditSubscription(this.dataset.sub)" data-ac-lock>Editar</button><button type="button" class="btn btn-ghost btn-sm text-danger" data-sub="${escapeHTML(s.id)}" onclick="adminRemoveSubscription(this.dataset.sub)" data-ac-lock>Remover…</button></div></div>`;}).join(''):`<div class="ac-list-empty">${filter==='expired'?'Nenhuma assinatura expirada.':filter==='active'?'Nenhuma assinatura ativa.':'Nenhuma assinatura cadastrada.'}</div>`;
+  el.innerHTML=rows.length?rows.map(s=>{
+    const active = isSubscriptionActive(s, now);
+    const id = escapeHTML(s.id);
+    return `<div class="ac-sub-row">
+      <div>
+        <strong>${escapeHTML(s.name||'Assinatura')}</strong><span class="ac-sub-badge ${active?'active':'expired'}">${active?'Ativa':'Expirada'}</span>
+        ${s.description?`<p>${escapeHTML(s.description)}</p>`:''}
+        <small>${escapeHTML(formatSubExpiry(s))}</small>
+        <small>${s.useRealSchedule?'Relógio real':'Calendário do RPG · controle da mesa'}</small>
+        ${s.manuallyExpiredAt?`<small>Encerrada pela mesa em ${escapeHTML(new Date(s.manuallyExpiredAt).toLocaleDateString('pt-BR'))}</small>`:''}
+      </div>
+      <div class="ac-sub-actions">
+        <button type="button" class="btn btn-ghost btn-sm" data-sub="${id}" onclick="adminCardsEditSubscription(this.dataset.sub)" data-ac-lock>Editar</button>
+        ${active?`<button type="button" class="btn btn-ghost btn-sm" data-sub="${id}" onclick="adminExpireSubscription(this.dataset.sub)" data-ac-lock>Marcar como expirada…</button>`:''}
+        <button type="button" class="btn btn-ghost btn-sm text-danger" data-sub="${id}" onclick="adminRemoveSubscription(this.dataset.sub)" data-ac-lock>Remover…</button>
+      </div>
+    </div>`;
+  }).join(''):`<div class="ac-list-empty">${filter==='expired'?'Nenhuma assinatura expirada.':filter==='active'?'Nenhuma assinatura ativa.':'Nenhuma assinatura cadastrada.'}</div>`;
 }
 function adminCardsSubscriptionValues(now=Date.now()) {
   const name=acValue('admin-sub-name').trim().slice(0,80),days=Number(acValue('admin-sub-days')),real=acValue('admin-sub-use-real')==='true';
@@ -327,6 +345,33 @@ async function adminAddSubscription(event) {
     acEl('ac-sub-editor-title').textContent='Adicionar assinatura'; acEl('ac-sub-save').textContent='Adicionar assinatura';
     adminCardsSubscriptionPreview();adminCards.subBaseline=adminCardsSubSignature();
     await adminCardsRefresh(uid); showToast(editing?'Assinatura atualizada.':'Assinatura adicionada.');
+  });
+}
+async function adminExpireSubscription(id) {
+  await adminCardsRun(async uid => {
+    const sub = adminCards.user.card?.subscriptions?.[id];
+    if (!isSubscriptionActive(sub)) return;
+    const confirmed = await gsConfirm({
+      title:'Marcar assinatura como expirada',
+      body:`Encerrar <strong>${escapeHTML(sub.name||'Assinatura')}</strong> para ${escapeHTML(adminCards.user.name||uid)}? O registro ficará disponível em Expiradas.`,
+      confirmLabel:'Marcar como expirada'
+    });
+    if (!confirmed) return;
+
+    const now = Date.now();
+    const ref = db.ref(`users/${uid}/card/subscriptions/${id}`);
+    const result = await ref.transaction(current => {
+      // O Firebase pode começar com null enquanto carrega o registro do servidor.
+      if (!current) return null;
+      if (isSubscriptionActive(current, now)) return {...current, manuallyExpiredAt:now};
+    }, undefined, false);
+    const saved = result.snapshot.val();
+    const expired = result.committed && saved?.manuallyExpiredAt === now;
+    if (expired) pushAdminLog({type:'card_subscription_expire',userId:uid,productName:saved.name||id});
+    await adminCardsRefresh(uid);
+    adminCardsSubscriptionPreview();
+    if (expired) showToast('Assinatura expirada. Consulte o registro em Expiradas.');
+    else showToast('A assinatura já foi encerrada ou removida.', 'info');
   });
 }
 async function adminRemoveSubscription(id) {

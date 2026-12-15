@@ -59,8 +59,8 @@ function getCardBenefit(profile) {
 }
 
 function isSubscriptionActive(s, now = Date.now()) {
-  if (!s) return false;
-  // Controle manual (calendário do RPG): fica ativa até o admin remover
+  if (!s || s.manuallyExpiredAt) return false;
+  // Controle manual: os prazos do calendário do RPG são informativos.
   if (!s.useRealSchedule) return true;
   // Relógio real: respeita expiresAt
   if (s.expiresAt && Number(s.expiresAt) <= now) return false;
