@@ -62,7 +62,7 @@ function adminCardsCardDirty() {
   return !!u && (acValue('admin-card-holder').trim() !== getCardHolder(u) || acValue('admin-card-benefit').trim() !== getCardBenefit(u) || acValue('admin-card-status') !== getCardStatus(u));
 }
 function adminCardsSubSignature() {
-  return JSON.stringify(['admin-sub-name','admin-sub-desc','admin-sub-days','admin-sub-use-real','admin-sub-ends-label','ac-sub-date'].map(acValue));
+  return JSON.stringify(['admin-sub-name','admin-sub-desc','admin-sub-price','admin-sub-days','admin-sub-use-real','admin-sub-ends-label','ac-sub-date'].map(acValue));
 }
 function adminCardsHasDraft() {
   return !!adminCards.user && (adminCardsCardDirty() || !!acValue('admin-card-credit-amount') || !!acValue('admin-card-credit-note') || (adminCards.subBaseline && adminCardsSubSignature() !== adminCards.subBaseline));
@@ -283,6 +283,7 @@ function adminCardsEditSubscription(id) {
   acEl('ac-sub-editor').open=true;
   acEl('ac-sub-editor-title').textContent='Editar assinatura'; acEl('ac-sub-save').textContent='Salvar assinatura';
   acEl('admin-sub-name').value=sub.name || ''; acEl('admin-sub-desc').value=sub.description || '';
+  acEl('admin-sub-price').value = bankPositiveAmount(sub.price) ?? '';
   acEl('admin-sub-days').value=sub.days || 30; acEl('admin-sub-use-real').value=String(!!sub.useRealSchedule);
   acEl('admin-sub-ends-label').value=sub.endsLabel || ''; acEl('ac-sub-date').value=adminCardsLocalDate(sub.expiresAt);
   adminCardsSubscriptionPreview(); adminCards.subBaseline=adminCardsSubSignature();
@@ -304,15 +305,20 @@ function renderAdminSubsList(user) {
   el.innerHTML=rows.length?rows.map(s=>{
     const active = isSubscriptionActive(s, now);
     const id = escapeHTML(s.id);
+    const price = bankPositiveAmount(s.price);
+    const chargeAvailable = price !== null && getCardStatus(user) === 'active';
     return `<div class="ac-sub-row">
       <div>
         <strong>${escapeHTML(s.name||'Assinatura')}</strong><span class="ac-sub-badge ${active?'active':'expired'}">${active?'Ativa':'Expirada'}</span>
         ${s.description?`<p>${escapeHTML(s.description)}</p>`:''}
+        <small>${price === null ? 'Preço a definir' : `Preço por cobrança · ${formatMoney(price)}`}</small>
+        ${s.lastChargedAt?`<small>Última cobrança · ${escapeHTML(formatDateTime(s.lastChargedAt))}</small>`:''}
         <small>${escapeHTML(formatSubExpiry(s))}</small>
         <small>${s.useRealSchedule?'Relógio real':'Calendário do RPG · controle da mesa'}</small>
         ${s.manuallyExpiredAt?`<small>Encerrada pela mesa em ${escapeHTML(new Date(s.manuallyExpiredAt).toLocaleDateString('pt-BR'))}</small>`:''}
       </div>
       <div class="ac-sub-actions">
+        ${active?`<button type="button" class="btn btn-ghost btn-sm" data-sub="${id}" onclick="adminChargeSubscription(this.dataset.sub)" ${chargeAvailable ? 'data-ac-lock' : 'disabled'}>Cobrar agora</button>`:''}
         <button type="button" class="btn btn-ghost btn-sm" data-sub="${id}" onclick="adminCardsEditSubscription(this.dataset.sub)" data-ac-lock>Editar</button>
         ${active?`<button type="button" class="btn btn-ghost btn-sm" data-sub="${id}" onclick="adminExpireSubscription(this.dataset.sub)" data-ac-lock>Marcar como expirada…</button>`:''}
         <button type="button" class="btn btn-ghost btn-sm text-danger" data-sub="${id}" onclick="adminRemoveSubscription(this.dataset.sub)" data-ac-lock>Remover…</button>
@@ -325,10 +331,15 @@ function adminCardsSubscriptionValues(now=Date.now()) {
   if(!name)throw Error('Informe o nome da assinatura.');
   if(!Number.isInteger(days)||days<1||days>3650)throw Error('Use uma duração entre 1 e 3650 dias.');
   const original=adminCards.user?.card?.subscriptions?.[adminCards.subId];
+  const priceInput = acValue('admin-sub-price');
+  const price = bankPositiveAmount(priceInput);
+  if (priceInput && price === null) throw Error('Informe um preço positivo com até duas casas decimais.');
   const sameExpiry=original?.useRealSchedule && acValue('ac-sub-date')===adminCardsLocalDate(original.expiresAt);
   const expiresAt=real?(adminCards.subId?(sameExpiry?original.expiresAt:new Date(acValue('ac-sub-date')).getTime()):now+days*86400000):null;
   if(real&&!Number.isFinite(expiresAt))throw Error('Informe uma data de expiração válida.');
-  return {name,description:acValue('admin-sub-desc').trim().slice(0,160)||null,days,useRealSchedule:real,expiresAt,endsLabel:acValue('admin-sub-ends-label').trim().slice(0,80)||null};
+  const values = {name,description:acValue('admin-sub-desc').trim().slice(0,160)||null,days,useRealSchedule:real,expiresAt,endsLabel:acValue('admin-sub-ends-label').trim().slice(0,80)||null};
+  if (price !== bankPositiveAmount(original?.price)) values.price = price;
+  return values;
 }
 async function adminAddSubscription(event) {
   event.preventDefault();
@@ -347,6 +358,50 @@ async function adminAddSubscription(event) {
     await adminCardsRefresh(uid); showToast(editing?'Assinatura atualizada.':'Assinatura adicionada.');
   });
 }
+async function adminChargeSubscription(id) {
+  if (adminCards.busy) return;
+  await adminCardsRun(async uid => {
+    const user = adminCards.user;
+    const sub = user.card?.subscriptions?.[id];
+    if (!isSubscriptionActive(sub)) throw Error('A cobrança exige uma assinatura ativa.');
+    if (getCardStatus(user) !== 'active') throw Error('Este cartão está bloqueado para novos gastos.');
+    const price = bankPositiveAmount(sub.price);
+    if (price === null) throw Error('Salve o preço da assinatura antes de cobrar.');
+    const balance = Number(user.balance) || 0;
+    const error = validateBalanceFloor(Math.round((balance - price) * 100) / 100);
+    if (error) throw Error(error);
+
+    const ledgerId = generateId();
+    const createdAt = Date.now();
+    const result = await db.ref(`users/${uid}`).transaction(current => {
+      // Permite ao Firebase buscar o jogador quando o cache ainda está vazio.
+      if (!current) return null;
+      const latest = current.card?.subscriptions?.[id];
+      if (!isSubscriptionActive(latest) || getCardStatus(current) !== 'active') return;
+      if (latest.createdAt !== sub.createdAt || latest.name !== sub.name ||
+          bankPositiveAmount(latest.price) !== price || latest.lastChargeId !== sub.lastChargeId) return;
+
+      const updated = adminCardsCreditUpdate(current, balance, -price, ledgerId, {
+        type:'subscription_charge', label:`Assinatura · ${latest.name || 'Assinatura'}`, refId:id, createdAt
+      });
+      if (!updated) return;
+      return {...updated, card:{...current.card, subscriptions:{...current.card.subscriptions,
+        [id]:{...latest, lastChargeId:ledgerId, lastChargedAt:createdAt}
+      }}};
+    }, undefined, false);
+
+    const saved = result.snapshot.val();
+    if (!result.committed || !saved?.ledger?.[ledgerId]) {
+      await adminCardsRefresh(uid);
+      throw Error('O cartão, o saldo ou a assinatura mudou. Confira os dados e a última cobrança antes de tentar novamente.');
+    }
+    adminCards.user = saved;
+    adminCardsRenderSummary();
+    pushAdminLog({type:'subscription_charge',userId:uid,productName:sub.name||id,amount:-price});
+    showToast(`Cobrança de ${formatMoney(price)} registrada no extrato.`);
+  });
+}
+
 async function adminExpireSubscription(id) {
   await adminCardsRun(async uid => {
     const sub = adminCards.user.card?.subscriptions?.[id];

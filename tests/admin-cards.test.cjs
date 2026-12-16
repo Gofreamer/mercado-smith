@@ -57,13 +57,15 @@ test('editing real subscription keeps its precise existing expiry; RPG time neve
 });
 
 test('subscription edit updates only that subscription and leaves creation times, balance and inventory alone',async()=>{
-  let written;const user={name:'Player',card:{subscriptions:{vip:{name:'VIP',startsAt:123,createdAt:123,useRealSchedule:false,days:30}}}};
+  let written;const user={name:'Player',card:{subscriptions:{vip:{name:'VIP',startsAt:123,createdAt:123,useRealSchedule:false,days:30,lastChargeId:'old-charge',lastChargedAt:456}}}};
   const {scope,model,field}=setup({ref(){return {update:async u=>{written=u},once:async()=>({val:()=>user})}}});
-  model.uid='player';model.user=user;model.subId='vip';field('admin-sub-name').value='Seguro';
+  model.uid='player';model.user=user;model.subId='vip';field('admin-sub-name').value='Seguro';field('admin-sub-price').value='12.35';
   await scope.adminAddSubscription({preventDefault(){}});
   assert.equal(written['users/player/card/subscriptions/vip/name'],'Seguro');
+  assert.equal(written['users/player/card/subscriptions/vip/price'],12.35);
   assert.ok(Object.keys(written).every(k=>k.startsWith('users/player/card/')));
   assert.ok(Object.keys(written).every(k=>!k.endsWith('/createdAt')&&!k.endsWith('/startsAt')));
+  assert.ok(Object.keys(written).every(k=>!k.endsWith('/lastChargeId')&&!k.endsWith('/lastChargedAt')));
   assert.equal(user.card.subscriptions.vip.createdAt,123);
 });
 
@@ -110,6 +112,75 @@ test('manual expiration preserves the subscription and moves it out of the activ
   assert.match(field('admin-subs-list').innerHTML,/VIP/);
   assert.match(field('admin-subs-list').innerHTML,/Encerrada pela mesa/);
   assert.doesNotMatch(field('admin-subs-list').innerHTML,/Marcar como expirada/);
+});
+
+test('subscription editor saves only valid prices and supports subscriptions created without a price', () => {
+  const {scope,model,field} = setup();
+  field('admin-sub-name').value = 'VIP';
+  assert.equal(Object.hasOwn(scope.adminCardsSubscriptionValues(),'price'),false);
+  field('admin-sub-price').value = '12.345';
+  assert.throws(() => scope.adminCardsSubscriptionValues(),/preço positivo/);
+  field('admin-sub-price').value = '12.35';
+  assert.equal(scope.adminCardsSubscriptionValues().price,12.35);
+
+  model.user = {card:{subscriptions:{vip:{name:'VIP',price:12.35}}}};
+  scope.adminCardsEditSubscription('vip');
+  assert.equal(Number(field('admin-sub-price').value),12.35);
+  assert.equal(Object.hasOwn(scope.adminCardsSubscriptionValues(),'price'),false);
+  field('admin-sub-price').value = '';
+  assert.equal(scope.adminCardsSubscriptionValues().price,null);
+});
+
+test('charging once debits the saved price and records the ledger entry in the same transaction', async () => {
+  const vip = {name:'VIP',price:12.35,createdAt:123,days:30};
+  const original = {name:'Player',balance:100,inventory:{kept:true},ledger:{old:{amount:100}},card:{subscriptions:{vip,other:{name:'Outra'}}}};
+  let saved = original;
+  let applyCharge;
+  let finishCharge;
+  let attempts = 0;
+  let confirmations = 0;
+  const {scope,model,field} = setup({ref(path){
+    assert.equal(path,'users/player');
+    return {transaction: change => {
+      attempts++;
+      applyCharge = change;
+      return new Promise(resolve => { finishCharge = () => {
+        saved = change(saved);
+        resolve({committed:true,snapshot:{val:()=>saved}});
+      }; });
+    }};
+  }});
+  model.uid = 'player'; model.user = original;
+  scope.generateId = () => 'entry';
+  scope.gsConfirm = async () => { confirmations++; return false; };
+  scope.renderAdminSubsList(original);
+  assert.match(field('admin-subs-list').innerHTML,/Preço por cobrança · \$ 12\.35/);
+  assert.match(field('admin-subs-list').innerHTML,/Cobrar agora/);
+
+  const charge = scope.adminChargeSubscription('vip');
+  await scope.adminChargeSubscription('vip');
+  assert.equal(attempts,1);
+  assert.equal(confirmations,0);
+  assert.equal(applyCharge({...original,card:{status:'suspended',subscriptions:{vip}}}),undefined);
+  assert.equal(applyCharge({...original,card:{subscriptions:{vip:{...vip,manuallyExpiredAt:123}}}}),undefined);
+  assert.equal(applyCharge({...original,card:{subscriptions:{vip:{...vip,price:13}}}}),undefined);
+  assert.equal(applyCharge({...original,card:{subscriptions:{vip:{...vip,lastChargeId:'another-tab'}}}}),undefined);
+  assert.equal(applyCharge({...original,balance:90}),undefined);
+  finishCharge();
+  await charge;
+
+  assert.equal(saved.balance,87.65);
+  assert.equal(saved.ledger.entry.amount,-12.35);
+  assert.equal(saved.ledger.entry.balanceAfter,87.65);
+  assert.equal(saved.ledger.entry.type,'subscription_charge');
+  assert.equal(saved.ledger.entry.refId,'vip');
+  assert.equal(saved.card.subscriptions.vip.price,12.35);
+  assert.equal(saved.card.subscriptions.vip.lastChargeId,'entry');
+  assert.equal(saved.card.subscriptions.vip.lastChargedAt,saved.ledger.entry.createdAt);
+  assert.equal(saved.inventory,original.inventory);
+  assert.equal(saved.ledger.old,original.ledger.old);
+  assert.equal(saved.card.subscriptions.other,original.card.subscriptions.other);
+  assert.match(field('admin-subs-list').innerHTML,/Última cobrança/);
 });
 
 test('cancelling a reviewed debit never writes player data',async()=>{

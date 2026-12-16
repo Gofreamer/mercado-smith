@@ -201,6 +201,7 @@ function ledgerTypeLabel(type) {
     transfer_in: 'Transferência recebida',
     transfer_out: 'Transferência enviada',
     rp_spend: 'Gasto no cartão',
+    subscription_charge: 'Cobrança de assinatura',
     benefit: 'Benefício do cartão'
   };
   return map[type] || type || 'Movimento';
