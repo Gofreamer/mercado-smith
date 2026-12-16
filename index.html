@@ -545,6 +545,7 @@
                         <form id="ac-sub-form" onsubmit="adminAddSubscription(event)" oninput="adminCardsSubscriptionPreview()"><fieldset data-ac-fields disabled>
                           <div class="form-group"><label for="admin-sub-name">Nome</label><input id="admin-sub-name" maxlength="80" required placeholder="Ex.: Seguro de carga"/></div>
                           <div class="form-group"><label for="admin-sub-desc">O que ela oferece</label><input id="admin-sub-desc" maxlength="160" placeholder="Descrição opcional"/></div>
+                          <div class="form-group"><label for="admin-sub-price">Preço por cobrança ($)</label><input id="admin-sub-price" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="Opcional"/></div>
                           <div class="ac-money-fields"><div class="form-group"><label for="admin-sub-days">Duração em dias</label><input id="admin-sub-days" type="number" min="1" max="3650" value="30" required/></div><div class="form-group"><label for="admin-sub-use-real">Como o tempo passa</label><select id="admin-sub-use-real"><option value="false">Calendário do RPG</option><option value="true">Relógio real</option></select></div></div>
                           <div class="form-group" id="ac-sub-date-wrap" hidden><label for="ac-sub-date">Expiração no relógio real</label><input id="ac-sub-date" type="datetime-local"/></div>
                           <div class="form-group"><label for="admin-sub-ends-label">Fim no RPG / observação de prazo</label><input id="admin-sub-ends-label" maxlength="80" placeholder="Ex.: até o fim do torneio"/></div>
@@ -944,10 +945,10 @@
   <script src="./js/features/admin/admin-campaign.js?v=2"></script>
   <script src="./js/features/admin/admin-review.js?v=1"></script>
   <script src="./js/features/systems/extras.js?v=admin-operations-2"></script>
-  <script src="./js/features/systems/bank.js?v=subscription-expiry-1"></script>
+  <script src="./js/features/systems/bank.js?v=subscription-charge-1"></script>
   <script src="./js/features/systems/card-design.js?v=1"></script>
   <script src="./js/features/systems/bank-view.js?v=card-design-1"></script>
-  <script src="./js/features/admin/admin-cards.js?v=subscription-expiry-1"></script>
+  <script src="./js/features/admin/admin-cards.js?v=subscription-charge-1"></script>
   <script src="./js/app/start.js?v=admin-operations-1"></script>
   <script type="module" src="./js/features/admin/firebase-ai.js?v=admin-workspace-1"></script>
 </body>
